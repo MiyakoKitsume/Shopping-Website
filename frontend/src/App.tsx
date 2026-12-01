@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
+import AdminDashboard from "./AdminDashboard";
 import {
   ArrowRight,
   ChevronDown,
   Heart,
+  LayoutDashboard,
   Menu,
   Search,
   ShoppingBag,
@@ -14,6 +16,7 @@ import {
 type Category = "All" | "Running" | "Training" | "Lifestyle";
 
 interface Product {
+  id: string;
   name: string;
   category: Exclude<Category, "All">;
   price: number;
@@ -33,6 +36,7 @@ interface CartItem extends Product {
 
 const products: Product[] = [
   {
+    id: "aero-glide-3",
     name: "Aero Glide 3",
     category: "Running",
     price: 2490000,
@@ -46,6 +50,7 @@ const products: Product[] = [
     stock: 24,
   },
   {
+    id: "cloudsurfer-max",
     name: "Cloudsurfer Max",
     category: "Running",
     price: 2890000,
@@ -58,6 +63,7 @@ const products: Product[] = [
     stock: 18,
   },
   {
+    id: "everyday-knit",
     name: "Everyday Knit",
     category: "Lifestyle",
     price: 1890000,
@@ -71,6 +77,7 @@ const products: Product[] = [
     stock: 32,
   },
   {
+    id: "court-vision-pro",
     name: "Court Vision Pro",
     category: "Training",
     price: 2190000,
@@ -83,6 +90,7 @@ const products: Product[] = [
     stock: 16,
   },
   {
+    id: "trail-finder-gtx",
     name: "Trail Finder GTX",
     category: "Running",
     price: 3190000,
@@ -95,6 +103,7 @@ const products: Product[] = [
     stock: 12,
   },
   {
+    id: "lift-trainer-01",
     name: "Lift Trainer 01",
     category: "Training",
     price: 2290000,
@@ -131,6 +140,13 @@ const categoryLabels: Record<Category, string> = {
 };
 const formatVnd = (amount: number) => `${amount.toLocaleString("vi-VN")} VNĐ`;
 const productSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+type AdminIdentity = { username: string; email: string };
+type CustomerIdentity = { id: string; name: string; username: string; email: string; likes: string[] };
+type ServerCartLine = { productId: string; size: number; quantity: number };
+type CustomerAuthResponse = {
+  user: CustomerIdentity;
+  cart: { items: ServerCartLine[] };
+};
 
 function readStored<T>(key: string, fallback: T): T {
   try {
@@ -140,6 +156,78 @@ function readStored<T>(key: string, fallback: T): T {
     localStorage.removeItem(key);
     return fallback;
   }
+}
+
+function cartFromServer(lines: ServerCartLine[]): CartItem[] {
+  return lines.flatMap((line) => {
+    const product = products.find((item) => item.id === line.productId);
+    return product ? [{ ...product, size: line.size, quantity: line.quantity }] : [];
+  });
+}
+
+function productNamesFromIds(ids: string[]): string[] {
+  return ids.flatMap((id) => {
+    const product = products.find((item) => item.id === id);
+    return product ? [product.name] : [];
+  });
+}
+
+async function requestCustomerAuth(
+  endpoint: "login" | "register",
+  body: Record<string, unknown>,
+): Promise<CustomerAuthResponse> {
+  const response = await fetch(`/api/auth/${endpoint}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify(body),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof payload.error === "string" ? payload.error : "Không thể đăng nhập",
+    );
+  }
+  return payload as CustomerAuthResponse;
+}
+
+async function readCustomerSession(): Promise<CustomerAuthResponse | { user: null; cart: { items: ServerCartLine[] } }> {
+  const response = await fetch("/api/auth/me", { credentials: "include" });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof payload.error === "string" ? payload.error : "Không thể kiểm tra phiên đăng nhập",
+    );
+  }
+  return payload as CustomerAuthResponse | { user: null; cart: { items: ServerCartLine[] } };
+}
+
+async function signInAdmin(identifier: string, password: string): Promise<AdminIdentity> {
+  const response = await fetch("/api/admin/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ identifier, password }),
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof payload.error === "string" ? payload.error : "Unable to sign in as admin.",
+    );
+  }
+  return payload.user as AdminIdentity;
+}
+
+async function readAdminSession(): Promise<AdminIdentity | null> {
+  const response = await fetch("/api/admin/me", { credentials: "include" });
+  if (response.status === 401) return null;
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(
+      typeof payload.error === "string" ? payload.error : "Unable to verify admin session.",
+    );
+  }
+  return payload.user as AdminIdentity;
 }
 
 export default function App() {
@@ -164,8 +252,14 @@ export default function App() {
   const [showBag, setShowBag] = useState(false);
   const [showCheckout, setShowCheckout] = useState(false);
   const [signedIn, setSignedIn] = useState(false);
+  const [adminUser, setAdminUser] = useState<AdminIdentity | null>(null);
+  const [customerAuthError, setCustomerAuthError] = useState("");
+  const [customerAuthBusy, setCustomerAuthBusy] = useState(false);
   const [checkoutComplete, setCheckoutComplete] = useState(false);
   const [checkoutPendingLogin, setCheckoutPendingLogin] = useState(false);
+  const [loginMode, setLoginMode] = useState<"customer" | "admin">("customer");
+  const [adminLoginError, setAdminLoginError] = useState("");
+  const [adminLoginBusy, setAdminLoginBusy] = useState(false);
   const [loginSubmitted, setLoginSubmitted] = useState(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [registerPasswordVisible, setRegisterPasswordVisible] = useState(false);
@@ -205,6 +299,35 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(LIKES_KEY, JSON.stringify(liked));
   }, [liked]);
+
+  useEffect(() => {
+    if (window.location.pathname.startsWith("/admin")) return;
+    let active = true;
+    readAdminSession()
+      .then((user) => {
+        if (active) setAdminUser(user);
+      })
+      .catch((error) => console.error("Admin session check failed", error));
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (window.location.pathname.startsWith("/admin")) return;
+    let active = true;
+    readCustomerSession()
+      .then((session) => {
+        if (!active || !session.user) return;
+        setSignedIn(true);
+        setCart(cartFromServer(session.cart.items));
+        setLiked(productNamesFromIds(session.user.likes));
+      })
+      .catch((error) => console.error("Customer session check failed", error));
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     const syncProductFromHash = () => {
@@ -316,6 +439,10 @@ export default function App() {
     }
   };
 
+  if (window.location.pathname === "/admin" || window.location.pathname.startsWith("/admin/")) {
+    return <AdminDashboard />;
+  }
+
   if (selectedProduct && !showCheckout && !showLogin && !showRegister) {
     const product = selectedProduct;
     return (
@@ -388,33 +515,55 @@ export default function App() {
           <section className="login-card" aria-labelledby="register-title">
             <p className="eyebrow">Thành viên mới</p>
             <h2 id="register-title">Tạo tài khoản.</h2>
-            <form className="login-form" onSubmit={(event) => {
+            <form className="login-form" onSubmit={async (event) => {
               event.preventDefault();
               const form = event.currentTarget;
               const password = form.elements.namedItem("register-password") as HTMLInputElement;
               const confirmation = form.elements.namedItem("register-confirmation") as HTMLInputElement;
               if (password.value !== confirmation.value) {
-                setNotice("Mật khẩu xác nhận chưa trùng khớp");
-                window.setTimeout(() => setNotice(""), 2500);
+                setCustomerAuthError("Mật khẩu xác nhận chưa trùng khớp");
                 return;
               }
-              setSignedIn(true);
-              setShowRegister(false);
-              setShowLogin(false);
-              if (checkoutPendingLogin) {
-                setShowCheckout(true);
-                setCheckoutPendingLogin(false);
-              } else {
-                setNotice("Tạo tài khoản thành công");
+              setCustomerAuthBusy(true);
+              setCustomerAuthError("");
+              try {
+                const result = await requestCustomerAuth("register", {
+                  name: (form.elements.namedItem("register-name") as HTMLInputElement).value.trim(),
+                  username: (form.elements.namedItem("register-username") as HTMLInputElement).value.trim(),
+                  email: (form.elements.namedItem("register-email") as HTMLInputElement).value.trim(),
+                  password: password.value,
+                  cart: cart.map(({ id, size, quantity }) => ({ productId: id, size, quantity })),
+                  likes: liked.flatMap((name) => {
+                    const product = products.find((item) => item.name === name);
+                    return product ? [product.id] : [];
+                  }),
+                });
+                setSignedIn(true);
+                setCart(cartFromServer(result.cart.items));
+                setLiked(productNamesFromIds(result.user.likes));
+                setShowRegister(false);
+                setShowLogin(false);
+                if (checkoutPendingLogin) {
+                  setShowCheckout(true);
+                  setCheckoutPendingLogin(false);
+                } else {
+                  setNotice("Tạo tài khoản thành công");
+                  window.setTimeout(() => setNotice(""), 2500);
+                }
+              } catch (reason) {
+                setCustomerAuthError(reason instanceof Error ? reason.message : "Không thể tạo tài khoản");
+              } finally {
+                setCustomerAuthBusy(false);
               }
-              window.setTimeout(() => setNotice(""), 2500);
             }}>
-              <label>Họ và tên<input type="text" placeholder="Nguyễn Văn An" required /></label>
-              <label>Địa chỉ email<input type="email" placeholder="you  @example.com" required /></label>
+              <label>Họ và tên<input name="register-name" type="text" placeholder="Nguyễn Văn An" required /></label>
+              <label>Tên đăng nhập<input name="register-username" type="text" autoComplete="username" placeholder="stride_runner" minLength={3} maxLength={24} pattern="[A-Za-z0-9._-]{3,24}" required /><small className="field-hint">3–24 ký tự: chữ cái, số, dấu chấm, gạch ngang hoặc gạch dưới.</small></label>
+              <label>Địa chỉ email<input name="register-email" type="email" autoComplete="email" placeholder="you@example.com" required /></label>
               <label>Mật khẩu<div className="password-field"><input name="register-password" type={registerPasswordVisible ? "text" : "password"} placeholder="Tối thiểu 6 ký tự" required minLength={6} /><button type="button" onClick={() => setRegisterPasswordVisible(!registerPasswordVisible)}>{registerPasswordVisible ? "Ẩn" : "Hiện"}</button></div></label>
               <label>Xác nhận mật khẩu<input name="register-confirmation" type="password" placeholder="Nhập lại mật khẩu" required minLength={6} /></label>
               <label className="remember"><input type="checkbox" required /> <span>Tôi đồng ý với điều khoản sử dụng và chính sách bảo mật</span></label>
-              <button className="login-submit" type="submit">Tạo tài khoản <ArrowRight size={17} /></button>
+              {customerAuthError && <p className="customer-auth-error" role="alert">{customerAuthError}</p>}
+              <button className="login-submit" type="submit" disabled={customerAuthBusy} aria-busy={customerAuthBusy}>{customerAuthBusy ? "Đang tạo tài khoản..." : "Tạo tài khoản"} <ArrowRight size={17} /></button>
               <p className="signup-prompt">Đã có tài khoản? <button type="button" onClick={() => { setShowRegister(false); setShowLogin(true); }}>Đăng nhập</button></p>
             </form>
           </section>
@@ -442,31 +591,82 @@ export default function App() {
             <div className="login-visual-mark">S<span>.</span></div>
           </div>
           <section className="login-card" aria-labelledby="login-title">
-            <p className="eyebrow">Chào mừng trở lại</p>
-            <h2 id="login-title">Đăng nhập Stride.</h2>
+            <p className="eyebrow">{loginMode === "admin" ? "Quản trị cửa hàng" : "Chào mừng trở lại"}</p>
+            <h2 id="login-title">{loginMode === "admin" ? "Đăng nhập quản trị." : "Đăng nhập Stride."}</h2>
             {loginSubmitted ? (
               <div className="login-success"><div>✓</div><h3>Kiểm tra hộp thư.</h3><p>Liên kết đăng nhập đã được gửi đến email của bạn.</p><button onClick={() => setLoginSubmitted(false)}>Dùng email khác</button></div>
             ) : (
-              <form className="login-form" onSubmit={(event) => {
+              <form className="login-form" onSubmit={async (event) => {
                 event.preventDefault();
-                setSignedIn(true);
-                if (checkoutPendingLogin) {
-                  setShowLogin(false);
-                  setShowCheckout(true);
-                  setCheckoutPendingLogin(false);
-                } else {
-                  setShowLogin(false);
-                  setNotice("Đăng nhập thành công");
-                  window.setTimeout(() => setNotice(""), 2500);
+                if (loginMode === "admin") {
+                  const form = event.currentTarget;
+                  const identifier = (form.elements.namedItem("login-identifier") as HTMLInputElement).value.trim();
+                  const password = (form.elements.namedItem("login-password") as HTMLInputElement).value;
+                  setAdminLoginBusy(true);
+                  setAdminLoginError("");
+                  try {
+                    const user = await signInAdmin(identifier, password);
+                    setAdminUser(user);
+                    setCheckoutPendingLogin(false);
+                    window.location.assign("/admin?section=settings");
+                  } catch (reason) {
+                    setAdminLoginError(reason instanceof Error ? reason.message : "Unable to sign in as admin.");
+                  } finally {
+                    setAdminLoginBusy(false);
+                  }
+                  return;
+                }
+                const form = event.currentTarget;
+                setCustomerAuthBusy(true);
+                setCustomerAuthError("");
+                try {
+                  const result = await requestCustomerAuth("login", {
+                    identifier: (form.elements.namedItem("login-identifier") as HTMLInputElement).value.trim(),
+                    password: (form.elements.namedItem("login-password") as HTMLInputElement).value,
+                    cart: cart.map(({ id, size, quantity }) => ({ productId: id, size, quantity })),
+                    likes: liked.flatMap((name) => {
+                      const product = products.find((item) => item.name === name);
+                      return product ? [product.id] : [];
+                    }),
+                  });
+                  setSignedIn(true);
+                  setCart(cartFromServer(result.cart.items));
+                  setLiked(productNamesFromIds(result.user.likes));
+                  if (checkoutPendingLogin) {
+                    setShowLogin(false);
+                    setShowCheckout(true);
+                    setCheckoutPendingLogin(false);
+                  } else {
+                    setShowLogin(false);
+                    setNotice("Đăng nhập thành công");
+                    window.setTimeout(() => setNotice(""), 2500);
+                  }
+                } catch (reason) {
+                  setCustomerAuthError(reason instanceof Error ? reason.message : "Không thể đăng nhập");
+                } finally {
+                  setCustomerAuthBusy(false);
                 }
               }}>
-                <label>Địa chỉ email<input type="email" placeholder="you@example.com" required /></label>
-                <label>Mật khẩu<div className="password-field"><input type={passwordVisible ? "text" : "password"} placeholder="Nhập mật khẩu" required minLength={6} /><button type="button" onClick={() => setPasswordVisible(!passwordVisible)}>{passwordVisible ? "Ẩn" : "Hiện"}</button></div></label>
-                <div className="form-meta"><label className="remember"><input type="checkbox" /> <span>Ghi nhớ tôi</span></label><a href="#forgot" onClick={(event) => { event.preventDefault(); setNotice("Đã yêu cầu liên kết đặt lại mật khẩu"); window.setTimeout(() => setNotice(""), 2500); }}>Quên mật khẩu?</a></div>
-                <button className="login-submit" type="submit">Đăng nhập <ArrowRight size={17} /></button>
-                <div className="divider"><span>hoặc tiếp tục với</span></div>
-                <button className="social-login" type="button"><span className="google-mark">G</span> Tiếp tục với Google</button>
-                <p className="signup-prompt">Bạn chưa có tài khoản? <button type="button" onClick={() => setShowRegister(true)}>Tạo tài khoản</button></p>
+                <div className="login-mode-switch" role="group" aria-label="Loại tài khoản">
+                  <button className={loginMode === "customer" ? "active" : ""} type="button" onClick={() => { setLoginMode("customer"); setAdminLoginError(""); }}>Khách hàng</button>
+                  <button className={loginMode === "admin" ? "active" : ""} type="button" onClick={() => { setLoginMode("admin"); setAdminLoginError(""); }}>Quản trị viên</button>
+                </div>
+                <label>{loginMode === "admin" ? "Username or email" : "Email or username"}<input name="login-identifier" type="text" autoComplete="username" placeholder={loginMode === "admin" ? "admin or admin@example.com" : "you@example.com or username"} required /></label>
+                <label>Mật khẩu<div className="password-field"><input name="login-password" type={passwordVisible ? "text" : "password"} autoComplete="current-password" placeholder="Nhập mật khẩu" required minLength={loginMode === "admin" ? 8 : 6} /><button type="button" onClick={() => setPasswordVisible(!passwordVisible)}>{passwordVisible ? "Ẩn" : "Hiện"}</button></div></label>
+                {loginMode === "admin" ? (
+                  adminLoginError && <p className="admin-login-error" role="alert">{adminLoginError}</p>
+                ) : (
+                  <>
+                    {customerAuthError && <p className="customer-auth-error" role="alert">{customerAuthError}</p>}
+                    <div className="form-meta"><label className="remember"><input type="checkbox" /> <span>Ghi nhớ tôi</span></label><a href="#forgot" onClick={(event) => { event.preventDefault(); setNotice("Đã yêu cầu liên kết đặt lại mật khẩu"); window.setTimeout(() => setNotice(""), 2500); }}>Quên mật khẩu?</a></div>
+                  </>
+                )}
+                <button className="login-submit" type="submit" disabled={loginMode === "admin" ? adminLoginBusy : customerAuthBusy} aria-busy={loginMode === "admin" ? adminLoginBusy : customerAuthBusy}>{loginMode === "admin" ? (adminLoginBusy ? "Signing in..." : "Sign in as admin") : (customerAuthBusy ? "Đang đăng nhập..." : "Đăng nhập")} <ArrowRight size={17} /></button>
+                {loginMode === "customer" && <>
+                  <div className="divider"><span>hoặc tiếp tục với</span></div>
+                  <button className="social-login" type="button"><span className="google-mark">G</span> Tiếp tục với Google</button>
+                  <p className="signup-prompt">Bạn chưa có tài khoản? <button type="button" onClick={() => setShowRegister(true)}>Tạo tài khoản</button></p>
+                </>}
               </form>
             )}
           </section>
@@ -563,6 +763,7 @@ export default function App() {
           <button className="icon-button account-button" aria-label="Đăng nhập" onClick={() => setShowLogin(true)}>
             <UserRound size={20} strokeWidth={1.8} />
           </button>
+          {adminUser && <a className="admin-entry-button" href="/admin" aria-label="Open admin dashboard"><LayoutDashboard size={17} /><span>Admin</span></a>}
           <button className="bag-button" aria-label={`${cartCount} sản phẩm trong giỏ hàng`} onClick={() => setShowBag(true)}>
             <ShoppingBag size={20} strokeWidth={1.8} /><span>Giỏ hàng</span><b>{cartCount}</b>
           </button>

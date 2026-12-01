@@ -2,21 +2,47 @@ import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { hashPassword } from "./backend/auth.ts";
+import { adminApi } from "./backend/admin.ts";
 import { api } from "./backend/routes.ts";
 import { loadStore, saveStore } from "./backend/store.ts";
 
 async function seedDemoAccount() {
   const store = loadStore();
-  if (store.users.some((user) => user.email === "demo@stride.vn")) return;
+  const demoUser = store.users.find((user) => user.email === "demo@stride.vn");
+  if (demoUser) {
+    if (!demoUser.username && !store.users.some((user) => user.username?.toLowerCase() === "demo")) {
+      demoUser.username = "demo";
+      await saveStore(store);
+    }
+    return;
+  }
   store.users.push({
     id: "usr_demo",
     name: "Khách Demo",
+    username: "demo",
     email: "demo@stride.vn",
     passwordHash: await hashPassword("stride123"),
     cart: [],
     likes: [],
     createdAt: new Date().toISOString(),
   });
+  await saveStore(store);
+}
+
+async function seedAdminAccount() {
+  const store = loadStore();
+  if (store.adminAccount) {
+    if (!store.adminAccount.email) {
+      store.adminAccount.email = "admin@example.com";
+      await saveStore(store);
+    }
+    return;
+  }
+  store.adminAccount = {
+    username: "admin",
+    email: "admin@example.com",
+    passwordHash: await hashPassword("12345678"),
+  };
   await saveStore(store);
 }
 
@@ -27,7 +53,9 @@ async function startServer() {
   app.disable("x-powered-by");
   app.use(express.json({ limit: "32kb" }));
   await seedDemoAccount();
+  await seedAdminAccount();
   app.use("/api", api);
+  app.use("/api/admin", adminApi);
 
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({

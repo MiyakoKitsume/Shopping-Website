@@ -11,6 +11,7 @@ export interface CartLine {
 export interface UserRecord {
   id: string;
   name: string;
+  username?: string;
   email: string;
   passwordHash: string;
   cart: CartLine[];
@@ -45,7 +46,7 @@ export interface OrderRecord {
   shipping: number;
   total: number;
   createdAt: string;
-  status: "confirmed";
+  status: "confirmed" | "processing" | "shipped" | "delivered" | "cancelled";
 }
 
 export interface SessionRecord {
@@ -60,6 +61,9 @@ export interface StoreData {
   sessions: SessionRecord[];
   orders: OrderRecord[];
   subscribers: string[];
+  adminAccount: { username: string; email?: string; passwordHash: string } | null;
+  adminSessions: SessionRecord[];
+  deletedProductIds: string[];
 }
 
 const dataDir = path.join(process.cwd(), "backend", "data");
@@ -75,6 +79,9 @@ function emptyStore(): StoreData {
     sessions: [],
     orders: [],
     subscribers: [],
+    adminAccount: null,
+    adminSessions: [],
+    deletedProductIds: [],
   };
 }
 
@@ -92,11 +99,21 @@ export function loadStore(): StoreData {
     parsed.sessions ??= [];
     parsed.orders ??= [];
     parsed.subscribers ??= [];
-    const previousStock = new Map((parsed.products ?? []).map((item) => [item.id, item.stock]));
-    parsed.products = products.map((item) => ({
-      ...item,
-      stock: previousStock.get(item.id) ?? item.stock,
-    }));
+    parsed.adminAccount ??= null;
+    parsed.adminSessions ??= [];
+    parsed.deletedProductIds ??= [];
+    const savedProducts = parsed.products ?? [];
+    const savedById = new Map(savedProducts.map((item) => [item.id, item]));
+    parsed.products = [
+      ...products
+        .filter((item) => !parsed.deletedProductIds.includes(item.id))
+        .map((item) => ({ ...item, ...savedById.get(item.id) })),
+      ...savedProducts.filter(
+        (item) =>
+          !products.some((product) => product.id === item.id) &&
+          !parsed.deletedProductIds.includes(item.id),
+      ),
+    ];
     cache = parsed;
     return cache;
   } catch {
@@ -123,6 +140,7 @@ export function publicUser(user: UserRecord) {
   return {
     id: user.id,
     name: user.name,
+    username: user.username ?? "",
     email: user.email,
     likes: user.likes,
   };
