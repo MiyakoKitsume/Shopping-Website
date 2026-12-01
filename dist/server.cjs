@@ -22,7 +22,7 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
 ));
 
 // server.ts
-var import_express2 = __toESM(require("express"), 1);
+var import_express3 = __toESM(require("express"), 1);
 var import_path2 = __toESM(require("path"), 1);
 var import_vite = require("vite");
 
@@ -169,7 +169,10 @@ function emptyStore() {
     users: [],
     sessions: [],
     orders: [],
-    subscribers: []
+    subscribers: [],
+    adminAccount: null,
+    adminSessions: [],
+    deletedProductIds: []
   };
 }
 function loadStore() {
@@ -186,11 +189,17 @@ function loadStore() {
     parsed.sessions ??= [];
     parsed.orders ??= [];
     parsed.subscribers ??= [];
-    const previousStock = new Map((parsed.products ?? []).map((item) => [item.id, item.stock]));
-    parsed.products = products.map((item) => ({
-      ...item,
-      stock: previousStock.get(item.id) ?? item.stock
-    }));
+    parsed.adminAccount ??= null;
+    parsed.adminSessions ??= [];
+    parsed.deletedProductIds ??= [];
+    const savedProducts = parsed.products ?? [];
+    const savedById = new Map(savedProducts.map((item) => [item.id, item]));
+    parsed.products = [
+      ...products.filter((item) => !parsed.deletedProductIds.includes(item.id)).map((item) => ({ ...item, ...savedById.get(item.id) })),
+      ...savedProducts.filter(
+        (item) => !products.some((product) => product.id === item.id) && !parsed.deletedProductIds.includes(item.id)
+      )
+    ];
     cache = parsed;
     return cache;
   } catch {
@@ -215,6 +224,7 @@ function publicUser(user) {
   return {
     id: user.id,
     name: user.name,
+    username: user.username ?? "",
     email: user.email,
     likes: user.likes
   };
@@ -305,14 +315,308 @@ function sessionToken(req) {
   return parseCookies(req.headers.cookie)[COOKIE];
 }
 
-// backend/routes.ts
-var import_crypto2 = require("crypto");
+// backend/admin.ts
+var import_crypto3 = require("crypto");
 var import_express = require("express");
+
+// backend/admin-auth.ts
+var import_crypto2 = require("crypto");
+var SESSION_EXPIRY = Number.MAX_SAFE_INTEGER;
+var COOKIE_MAX_AGE_SECONDS = 2147483647;
+var COOKIE2 = "stride_admin_session";
+async function verifyAdminCredentials(identifier, password) {
+  const account = loadStore().adminAccount;
+  const normalizedIdentifier = identifier.trim();
+  return Boolean(
+    account && (normalizedIdentifier === account.username || account.email && normalizedIdentifier.toLowerCase() === account.email.toLowerCase()) && await verifyPassword(password, account.passwordHash)
+  );
+}
+function createAdminSession() {
+  const store = loadStore();
+  const token = (0, import_crypto2.randomBytes)(32).toString("hex");
+  store.adminSessions = store.adminSessions.filter(
+    (session) => session.expiresAt > Date.now()
+  ).slice(-19);
+  store.adminSessions.push({
+    token,
+    userId: store.adminAccount?.username ?? "admin",
+    expiresAt: SESSION_EXPIRY
+  });
+  saveStore(store);
+  return token;
+}
+function getAdminSession(req) {
+  const token = getAdminSessionToken(req);
+  if (!token) return false;
+  const store = loadStore();
+  store.adminSessions = store.adminSessions.filter(
+    (session) => session.expiresAt > Date.now()
+  );
+  return store.adminSessions.some((session) => session.token === token);
+}
+function getAdminSessionToken(req) {
+  return parseCookies2(req.headers.cookie)[COOKIE2];
+}
+function destroyAdminSession(req) {
+  const token = parseCookies2(req.headers.cookie)[COOKIE2];
+  if (!token) return;
+  const store = loadStore();
+  store.adminSessions = store.adminSessions.filter(
+    (session) => session.token !== token
+  );
+  saveStore(store);
+}
+function setAdminSessionCookie(res, token) {
+  const parts = [
+    `${COOKIE2}=${encodeURIComponent(token)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${COOKIE_MAX_AGE_SECONDS}`
+  ];
+  if (process.env.NODE_ENV === "production") parts.push("Secure");
+  res.setHeader("Set-Cookie", parts.join("; "));
+}
+function clearAdminSessionCookie(res) {
+  res.setHeader(
+    "Set-Cookie",
+    `${COOKIE2}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`
+  );
+}
+function parseCookies2(header) {
+  const cookies = {};
+  if (!header) return cookies;
+  for (const part of header.split(";")) {
+    const index = part.indexOf("=");
+    if (index === -1) continue;
+    const key = part.slice(0, index).trim();
+    try {
+      cookies[key] = decodeURIComponent(part.slice(index + 1).trim());
+    } catch {
+      cookies[key] = part.slice(index + 1).trim();
+    }
+  }
+  return cookies;
+}
+
+// backend/admin.ts
+var adminApi = (0, import_express.Router)();
+adminApi.post("/login", async (req, res) => {
+  try {
+    const identifier = String(req.body?.identifier ?? req.body?.username ?? "");
+    const password = String(req.body?.password ?? "");
+    if (!await verifyAdminCredentials(identifier, password)) {
+      res.status(401).json({ error: "Invalid account name or password" });
+      return;
+    }
+    const account = loadStore().adminAccount;
+    setAdminSessionCookie(res, createAdminSession());
+    res.json({ user: { username: account.username, email: account.email ?? "" } });
+  } catch (error) {
+    console.error("Admin login failed", error);
+    res.status(500).json({ error: "Unable to sign in." });
+  }
+});
+adminApi.post("/logout", (req, res) => {
+  destroyAdminSession(req);
+  clearAdminSessionCookie(res);
+  res.json({ ok: true });
+});
+adminApi.use((req, res, next) => {
+  const token = getAdminSessionToken(req);
+  if (!token || !getAdminSession(req)) {
+    res.status(401).json({ error: "Admin sign-in required" });
+    return;
+  }
+  setAdminSessionCookie(res, token);
+  next();
+});
+adminApi.get("/me", (_req, res) => {
+  const account = loadStore().adminAccount;
+  res.json({ user: { username: account?.username ?? "admin", email: account?.email ?? "" } });
+});
+adminApi.put("/credentials", async (req, res) => {
+  try {
+    const store = loadStore();
+    const account = store.adminAccount;
+    const currentPassword = String(req.body?.currentPassword ?? "");
+    const newPassword = String(req.body?.newPassword ?? "");
+    const username = String(req.body?.username ?? "").trim();
+    const email = String(req.body?.email ?? "").trim().toLowerCase();
+    if (!account || !await verifyAdminCredentials(account.username, currentPassword)) {
+      res.status(401).json({ error: "Current password is incorrect." });
+      return;
+    }
+    if (!/^[a-zA-Z0-9._-]{3,32}$/.test(username)) {
+      res.status(400).json({ error: "Account name must be 3\u201332 letters, numbers, dots, dashes, or underscores." });
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: "Enter a valid admin email address." });
+      return;
+    }
+    if (newPassword.length < 8) {
+      res.status(400).json({ error: "New password must be at least 8 characters." });
+      return;
+    }
+    account.username = username;
+    account.email = email;
+    account.passwordHash = await hashPassword(newPassword);
+    await saveStore(store);
+    res.json({ user: { username, email } });
+  } catch (error) {
+    console.error("Admin credentials update failed", error);
+    res.status(500).json({ error: "Unable to update admin credentials." });
+  }
+});
+adminApi.get("/overview", (_req, res) => {
+  const store = loadStore();
+  const customers = store.users.map(({ id, name, email, createdAt, likes }) => ({
+    id,
+    name,
+    email,
+    createdAt,
+    likes: likes.length,
+    orders: store.orders.filter((order) => order.userId === id).length,
+    spent: store.orders.filter((order) => order.userId === id && order.status !== "cancelled").reduce((sum, order) => sum + order.total, 0)
+  }));
+  const orders = store.orders.map((order) => {
+    const customer = store.users.find((user) => user.id === order.userId);
+    return {
+      ...order,
+      customerName: customer?.name ?? `${order.contact.firstName} ${order.contact.lastName}`.trim(),
+      customerEmail: customer?.email ?? order.contact.email
+    };
+  }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  res.json({
+    products: store.products,
+    orders,
+    customers,
+    subscribers: store.subscribers
+  });
+});
+adminApi.post("/products", (req, res) => {
+  const product = parseProduct(req.body);
+  if (!product) {
+    res.status(400).json({ error: "Enter a valid product name, category, price, stock, sizes, and image." });
+    return;
+  }
+  const store = loadStore();
+  const id = `product_${(0, import_crypto3.randomBytes)(6).toString("hex")}`;
+  const created = { ...product, id };
+  store.products.push(created);
+  saveStore(store);
+  res.status(201).json({ product: created });
+});
+adminApi.put("/products/:id", (req, res) => {
+  const product = parseProduct(req.body);
+  if (!product) {
+    res.status(400).json({ error: "Enter a valid product name, category, price, stock, sizes, and image." });
+    return;
+  }
+  const store = loadStore();
+  const index = store.products.findIndex((item) => item.id === req.params.id);
+  if (index < 0) {
+    res.status(404).json({ error: "Product not found" });
+    return;
+  }
+  const updated = { ...product, id: req.params.id };
+  store.products[index] = updated;
+  saveStore(store);
+  res.json({ product: updated });
+});
+adminApi.delete("/products/:id", (req, res) => {
+  const store = loadStore();
+  const index = store.products.findIndex((item) => item.id === req.params.id);
+  if (index < 0) {
+    res.status(404).json({ error: "Product not found" });
+    return;
+  }
+  store.products.splice(index, 1);
+  if (!store.deletedProductIds.includes(req.params.id)) {
+    store.deletedProductIds.push(req.params.id);
+  }
+  saveStore(store);
+  res.json({ ok: true });
+});
+adminApi.put("/orders/:id", (req, res) => {
+  const statuses = [
+    "confirmed",
+    "processing",
+    "shipped",
+    "delivered",
+    "cancelled"
+  ];
+  const nextStatus = req.body?.status;
+  if (!statuses.includes(nextStatus)) {
+    res.status(400).json({ error: "Invalid order status" });
+    return;
+  }
+  const store = loadStore();
+  const order = store.orders.find((item) => item.id === req.params.id);
+  if (!order) {
+    res.status(404).json({ error: "Order not found" });
+    return;
+  }
+  if (order.status !== "cancelled" && nextStatus === "cancelled") {
+    for (const item of order.items) {
+      const product = store.products.find((candidate) => candidate.id === item.productId);
+      if (product) product.stock += item.quantity;
+    }
+  } else if (order.status === "cancelled" && nextStatus !== "cancelled") {
+    for (const item of order.items) {
+      const product = store.products.find((candidate) => candidate.id === item.productId);
+      if (!product || product.stock < item.quantity) {
+        res.status(409).json({ error: `Not enough stock to reopen this order (${item.name}).` });
+        return;
+      }
+    }
+    for (const item of order.items) {
+      const product = store.products.find((candidate) => candidate.id === item.productId);
+      if (product) product.stock -= item.quantity;
+    }
+  }
+  order.status = nextStatus;
+  saveStore(store);
+  res.json({ order });
+});
+function parseProduct(value) {
+  if (!value || typeof value !== "object") return null;
+  const input = value;
+  const category = input.category;
+  const price = Number(input.price);
+  const stock = Number(input.stock);
+  const rating = Number(input.rating ?? 0);
+  const reviews = Number(input.reviews ?? 0);
+  const sizes = Array.isArray(input.sizes) ? input.sizes.map(Number) : [];
+  const name = String(input.name ?? "").trim();
+  const image = String(input.image ?? "").trim();
+  if (name.length < 2 || !["Running", "Training", "Lifestyle"].includes(String(category)) || !Number.isInteger(price) || price <= 0 || !Number.isInteger(stock) || stock < 0 || !sizes.length || sizes.some((size) => !Number.isInteger(size) || size < 1 || size > 60) || !Number.isFinite(rating) || rating < 0 || rating > 5 || !Number.isInteger(reviews) || reviews < 0 || !image || !String(input.color ?? "").trim() || !String(input.description ?? "").trim()) {
+    return null;
+  }
+  return {
+    name,
+    category,
+    price,
+    stock,
+    sizes: [...new Set(sizes)],
+    image,
+    color: String(input.color).trim(),
+    description: String(input.description).trim(),
+    rating,
+    reviews,
+    ...String(input.tag ?? "").trim() ? { tag: String(input.tag).trim() } : {}
+  };
+}
+
+// backend/routes.ts
+var import_crypto4 = require("crypto");
+var import_express2 = require("express");
 var FREE_SHIPPING = 1e6;
 var SHIPPING_FEE = 3e4;
 var emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 function newId(prefix) {
-  return `${prefix}_${(0, import_crypto2.randomBytes)(6).toString("hex")}`;
+  return `${prefix}_${(0, import_crypto4.randomBytes)(6).toString("hex")}`;
 }
 function normalizeEmail(email) {
   return email.trim().toLowerCase();
@@ -382,7 +686,7 @@ function requireUser(req) {
   }
   return user;
 }
-var api = (0, import_express.Router)();
+var api = (0, import_express2.Router)();
 api.get("/health", (_req, res) => {
   res.json({ status: "ok", store: "Stride" });
 });
@@ -401,10 +705,15 @@ api.get("/products/:id", (req, res) => {
 api.post("/auth/register", async (req, res) => {
   try {
     const name = String(req.body?.name ?? "").trim();
+    const username = String(req.body?.username ?? "").trim().toLowerCase();
     const email = normalizeEmail(String(req.body?.email ?? ""));
     const password = String(req.body?.password ?? "");
     if (name.length < 2) {
       res.status(400).json({ error: "Vui l\xF2ng nh\u1EADp h\u1ECD v\xE0 t\xEAn" });
+      return;
+    }
+    if (!/^[a-z0-9._-]{3,24}$/.test(username)) {
+      res.status(400).json({ error: "T\xEAn \u0111\u0103ng nh\u1EADp c\u1EA7n t\u1EEB 3 \u0111\u1EBFn 24 k\xFD t\u1EF1 g\u1ED3m ch\u1EEF c\xE1i, s\u1ED1, d\u1EA5u ch\u1EA5m, g\u1EA1ch ngang ho\u1EB7c g\u1EA1ch d\u01B0\u1EDBi" });
       return;
     }
     if (!emailPattern.test(email)) {
@@ -416,8 +725,18 @@ api.post("/auth/register", async (req, res) => {
       return;
     }
     const store = loadStore();
-    if (store.users.some((user2) => user2.email === email)) {
-      res.status(409).json({ error: "Email n\xE0y \u0111\xE3 \u0111\u01B0\u1EE3c \u0111\u0103ng k\xFD" });
+    const identityTaken = store.users.some(
+      (user2) => user2.email.toLowerCase() === email || user2.username?.toLowerCase() === username || user2.email.toLowerCase() === username || user2.username?.toLowerCase() === email
+    );
+    if (identityTaken) {
+      const emailTaken = store.users.some((user2) => user2.email.toLowerCase() === email);
+      res.status(409).json({
+        error: emailTaken ? "Email n\xE0y \u0111\xE3 \u0111\u01B0\u1EE3c \u0111\u0103ng k\xFD" : "T\xEAn \u0111\u0103ng nh\u1EADp n\xE0y \u0111\xE3 \u0111\u01B0\u1EE3c s\u1EED d\u1EE5ng"
+      });
+      return;
+    }
+    if (store.adminAccount && (store.adminAccount.username.toLowerCase() === username || store.adminAccount.email?.toLowerCase() === username || store.adminAccount.username.toLowerCase() === email || store.adminAccount.email?.toLowerCase() === email)) {
+      res.status(409).json({ error: "T\xEAn \u0111\u0103ng nh\u1EADp ho\u1EB7c email n\xE0y \u0111\xE3 \u0111\u01B0\u1EE3c s\u1EED d\u1EE5ng" });
       return;
     }
     const guestCart = sanitizeCart(Array.isArray(req.body?.cart) ? req.body.cart : []);
@@ -425,6 +744,7 @@ api.post("/auth/register", async (req, res) => {
     const user = {
       id: newId("usr"),
       name,
+      username,
       email,
       passwordHash: await hashPassword(password),
       cart: guestCart,
@@ -443,12 +763,14 @@ api.post("/auth/register", async (req, res) => {
 });
 api.post("/auth/login", async (req, res) => {
   try {
-    const email = normalizeEmail(String(req.body?.email ?? ""));
+    const identifier = normalizeEmail(String(req.body?.identifier ?? req.body?.email ?? ""));
     const password = String(req.body?.password ?? "");
     const store = loadStore();
-    const user = store.users.find((item) => item.email === email);
+    const user = store.users.find(
+      (item) => item.email.toLowerCase() === identifier || item.username?.toLowerCase() === identifier
+    );
     if (!user || !await verifyPassword(password, user.passwordHash)) {
-      res.status(401).json({ error: "Email ho\u1EB7c m\u1EADt kh\u1EA9u ch\u01B0a \u0111\xFAng" });
+      res.status(401).json({ error: "T\xEAn \u0111\u0103ng nh\u1EADp, email ho\u1EB7c m\u1EADt kh\u1EA9u ch\u01B0a \u0111\xFAng" });
       return;
     }
     const guestCart = sanitizeCart(Array.isArray(req.body?.cart) ? req.body.cart : []);
@@ -626,10 +948,18 @@ api.post("/orders", (req, res) => {
 // server.ts
 async function seedDemoAccount() {
   const store = loadStore();
-  if (store.users.some((user) => user.email === "demo@stride.vn")) return;
+  const demoUser = store.users.find((user) => user.email === "demo@stride.vn");
+  if (demoUser) {
+    if (!demoUser.username && !store.users.some((user) => user.username?.toLowerCase() === "demo")) {
+      demoUser.username = "demo";
+      await saveStore(store);
+    }
+    return;
+  }
   store.users.push({
     id: "usr_demo",
     name: "Kh\xE1ch Demo",
+    username: "demo",
     email: "demo@stride.vn",
     passwordHash: await hashPassword("stride123"),
     cart: [],
@@ -638,13 +968,31 @@ async function seedDemoAccount() {
   });
   await saveStore(store);
 }
+async function seedAdminAccount() {
+  const store = loadStore();
+  if (store.adminAccount) {
+    if (!store.adminAccount.email) {
+      store.adminAccount.email = "admin@example.com";
+      await saveStore(store);
+    }
+    return;
+  }
+  store.adminAccount = {
+    username: "admin",
+    email: "admin@example.com",
+    passwordHash: await hashPassword("12345678")
+  };
+  await saveStore(store);
+}
 async function startServer() {
-  const app = (0, import_express2.default)();
+  const app = (0, import_express3.default)();
   const PORT = Number(process.env.PORT) || 3e3;
   app.disable("x-powered-by");
-  app.use(import_express2.default.json({ limit: "32kb" }));
+  app.use(import_express3.default.json({ limit: "32kb" }));
   await seedDemoAccount();
+  await seedAdminAccount();
   app.use("/api", api);
+  app.use("/api/admin", adminApi);
   if (process.env.NODE_ENV !== "production") {
     const vite = await (0, import_vite.createServer)({
       server: { middlewareMode: true },
@@ -653,7 +1001,7 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = import_path2.default.join(process.cwd(), "dist");
-    app.use(import_express2.default.static(distPath));
+    app.use(import_express3.default.static(distPath));
     app.get("*", (_req, res) => {
       res.sendFile(import_path2.default.join(distPath, "index.html"));
     });

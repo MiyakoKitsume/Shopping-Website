@@ -3,11 +3,20 @@ import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import { hashPassword } from "./backend/auth.ts";
+import { adminApi } from "./backend/admin.ts";
 import { api } from "./backend/routes.ts";
 import { loadStore, saveStore } from "./backend/store.ts";
 
 async function seedDemoAccount() {
   const store = loadStore();
+  const demoUser = store.users.find((user) => user.email === "demo@stride.vn");
+  if (demoUser) {
+    if (!demoUser.username && !store.users.some((user) => user.username?.toLowerCase() === "demo")) {
+      demoUser.username = "demo";
+      await saveStore(store);
+    }
+    return;
+  }
 
   if (store.users.some((user) => user.email === "demo@stride.vn")) {
     return;
@@ -16,6 +25,7 @@ async function seedDemoAccount() {
   store.users.push({
     id: "usr_demo",
     name: "Khách Demo",
+    username: "demo",
     email: "demo@stride.vn",
     passwordHash: await hashPassword("stride123"),
     cart: [],
@@ -23,6 +33,23 @@ async function seedDemoAccount() {
     createdAt: new Date().toISOString(),
   });
 
+  await saveStore(store);
+}
+
+async function seedAdminAccount() {
+  const store = loadStore();
+  if (store.adminAccount) {
+    if (!store.adminAccount.email) {
+      store.adminAccount.email = "admin@example.com";
+      await saveStore(store);
+    }
+    return;
+  }
+  store.adminAccount = {
+    username: "admin",
+    email: "admin@example.com",
+    passwordHash: await hashPassword("12345678"),
+  };
   await saveStore(store);
 }
 
@@ -35,9 +62,11 @@ async function startServer() {
 
   // Seed tài khoản demo
   await seedDemoAccount();
+  await seedAdminAccount();
 
   // API routes
   app.use("/api", api);
+  app.use("/api/admin", adminApi);
 
   // Health check
   app.get("/api/health", (_req, res) => {

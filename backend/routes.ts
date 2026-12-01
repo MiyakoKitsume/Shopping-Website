@@ -122,10 +122,15 @@ api.get("/products/:id", (req, res) => {
 api.post("/auth/register", async (req, res) => {
   try {
     const name = String(req.body?.name ?? "").trim();
+    const username = String(req.body?.username ?? "").trim().toLowerCase();
     const email = normalizeEmail(String(req.body?.email ?? ""));
     const password = String(req.body?.password ?? "");
     if (name.length < 2) {
       res.status(400).json({ error: "Vui lòng nhập họ và tên" });
+      return;
+    }
+    if (!/^[a-z0-9._-]{3,24}$/.test(username)) {
+      res.status(400).json({ error: "Tên đăng nhập cần từ 3 đến 24 ký tự gồm chữ cái, số, dấu chấm, gạch ngang hoặc gạch dưới" });
       return;
     }
     if (!emailPattern.test(email)) {
@@ -137,8 +142,26 @@ api.post("/auth/register", async (req, res) => {
       return;
     }
     const store = loadStore();
-    if (store.users.some((user) => user.email === email)) {
-      res.status(409).json({ error: "Email này đã được đăng ký" });
+    const identityTaken = store.users.some((user) =>
+      user.email.toLowerCase() === email ||
+      user.username?.toLowerCase() === username ||
+      user.email.toLowerCase() === username ||
+      user.username?.toLowerCase() === email,
+    );
+    if (identityTaken) {
+      const emailTaken = store.users.some((user) => user.email.toLowerCase() === email);
+      res.status(409).json({
+        error: emailTaken ? "Email này đã được đăng ký" : "Tên đăng nhập này đã được sử dụng",
+      });
+      return;
+    }
+    if (store.adminAccount && (
+      store.adminAccount.username.toLowerCase() === username ||
+      store.adminAccount.email?.toLowerCase() === username ||
+      store.adminAccount.username.toLowerCase() === email ||
+      store.adminAccount.email?.toLowerCase() === email
+    )) {
+      res.status(409).json({ error: "Tên đăng nhập hoặc email này đã được sử dụng" });
       return;
     }
     const guestCart = sanitizeCart(Array.isArray(req.body?.cart) ? req.body.cart : []);
@@ -148,6 +171,7 @@ api.post("/auth/register", async (req, res) => {
     const user = {
       id: newId("usr"),
       name,
+      username,
       email,
       passwordHash: await hashPassword(password),
       cart: guestCart,
@@ -167,12 +191,15 @@ api.post("/auth/register", async (req, res) => {
 
 api.post("/auth/login", async (req, res) => {
   try {
-    const email = normalizeEmail(String(req.body?.email ?? ""));
+    const identifier = normalizeEmail(String(req.body?.identifier ?? req.body?.email ?? ""));
     const password = String(req.body?.password ?? "");
     const store = loadStore();
-    const user = store.users.find((item) => item.email === email);
+    const user = store.users.find((item) =>
+      item.email.toLowerCase() === identifier ||
+      item.username?.toLowerCase() === identifier,
+    );
     if (!user || !(await verifyPassword(password, user.passwordHash))) {
-      res.status(401).json({ error: "Email hoặc mật khẩu chưa đúng" });
+      res.status(401).json({ error: "Tên đăng nhập, email hoặc mật khẩu chưa đúng" });
       return;
     }
     const guestCart = sanitizeCart(Array.isArray(req.body?.cart) ? req.body.cart : []);

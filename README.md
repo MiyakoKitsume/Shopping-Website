@@ -9,10 +9,13 @@ Cửa hàng giày thể thao full-stack: React, TypeScript, Vite ở frontend v�
 - Chi tiết sản phẩm, chọn size, tồn kho.
 - Giỏ hàng (khách lưu local, thành viên lưu server).
 - Đăng ký / đăng nhập phiên cookie HttpOnly.
+- Khách hàng có thể đăng nhập bằng email hoặc tên đăng nhập; tên đăng nhập mới dài 3–24 ký tự.
 - Yêu thích, newsletter, đơn hàng.
 - Thanh toán COD hoặc thẻ mô phỏng (không lưu số thẻ).
 
 Tài khoản demo: `demo@stride.vn` / `stride123`
+
+Trang quản trị: mở [http://localhost:3000/admin](http://localhost:3000/admin) và đăng nhập bằng `admin` hoặc `admin@example.com` cùng mật khẩu `12345678`. Đăng nhập từ trang chính sẽ mở thẳng mục Settings. Phiên quản trị được giữ đến khi đăng xuất. Mật khẩu được lưu dưới dạng hash; hãy đổi thông tin đăng nhập trong mục Settings trước khi triển khai công khai.
 
 ## Công nghệ
 
@@ -35,3 +38,19 @@ Mở [http://localhost:3000](http://localhost:3000).
 | `npm run lint` | Kiểm tra TypeScript |
 
 Dữ liệu tài khoản, giỏ hàng và đơn được lưu tại `backend/data/store.json`.
+
+## Kiểm thử Selenium
+
+Cài Google Chrome (mặc định) hoặc Brave và chạy máy chủ trong một terminal:
+
+```bash
+npm run dev
+```
+
+Sau đó chạy bộ kiểm thử chức năng trong terminal khác:
+
+```bash
+npm run test:selenium
+```
+
+Selenium Manager tự tìm hoặc tải trình điều khiển trình duyệt khi cần. Để dùng Brave, đặt `SELENIUM_BROWSER=Brave`; nếu Brave được cài ở vị trí tùy chỉnh, đặt `BRAVE_BINARY` tới `brave.exe`. Có thể đặt `BASE_URL` để kiểm thử một máy chủ khác (mặc định `http://127.0.0.1:3000`).
