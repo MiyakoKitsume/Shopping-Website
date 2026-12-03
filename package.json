@@ -39,7 +39,7 @@
     "esbuild@0.25.12": true,
     "esbuild@0.28.2": true,
     "protobufjs@7.6.6": true,
-    "@google/genai@2.27.0": true
-    "@types/express": "^4.17.21"
+    "@google/genai@2.27.0": true,
+    "@types/express": true
   }
 }

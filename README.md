@@ -54,3 +54,13 @@ npm run test:selenium
 ```
 
 Selenium Manager tự tìm hoặc tải trình điều khiển trình duyệt khi cần. Để dùng Brave, đặt `SELENIUM_BROWSER=Brave`; nếu Brave được cài ở vị trí tùy chỉnh, đặt `BRAVE_BINARY` tới `brave.exe`. Có thể đặt `BASE_URL` để kiểm thử một máy chủ khác (mặc định `http://127.0.0.1:3000`).
+
+## Kiểm thử hiệu năng (JMeter)
+
+Khởi động máy chủ bằng `npm run dev`, sau đó chạy JMeter 5.6.3 trở lên từ thư mục dự án:
+
+```bash
+jmeter -n -t tests/stride-performance.jmx -l results.jtl
+```
+
+Kịch bản kiểm tra health, danh mục và chi tiết nhiều sản phẩm, phiên khách ẩn danh và tóm tắt giỏ hàng. Các yêu cầu chỉ đọc; có thể điều chỉnh `host`, `port`, `users`, `ramp_seconds` và `loops` trong User Defined Variables của test plan trước khi chạy.
