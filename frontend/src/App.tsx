@@ -557,7 +557,7 @@ export default function App() {
               }
             }}>
               <label>Họ và tên<input name="register-name" type="text" placeholder="Nguyễn Văn An" required /></label>
-              <label>Tên đăng nhập<input name="register-username" type="text" autoComplete="username" placeholder="stride_runner" minLength={3} maxLength={24} pattern="[A-Za-z0-9._-]{3,24}" required /><small className="field-hint">3–24 ký tự: chữ cái, số, dấu chấm, gạch ngang hoặc gạch dưới.</small></label>
+              <label>Tên đăng nhập<input name="register-username" type="text" autoComplete="username" placeholder="stride_runner" minLength={3} maxLength={24} pattern="[A-Za-z0-9._-]{3,24}" required /><small className="field-hint"></small></label>
               <label>Địa chỉ email<input name="register-email" type="email" autoComplete="email" placeholder="you@example.com" required /></label>
               <label>Mật khẩu<div className="password-field"><input name="register-password" type={registerPasswordVisible ? "text" : "password"} placeholder="Tối thiểu 6 ký tự" required minLength={6} /><button type="button" onClick={() => setRegisterPasswordVisible(!registerPasswordVisible)}>{registerPasswordVisible ? "Ẩn" : "Hiện"}</button></div></label>
               <label>Xác nhận mật khẩu<input name="register-confirmation" type="password" placeholder="Nhập lại mật khẩu" required minLength={6} /></label>
